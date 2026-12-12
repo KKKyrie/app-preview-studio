@@ -25,6 +25,7 @@ import PreviewStage from '@/components/stage/PreviewStage.vue'
 import ScreenshotCanvas from '@/components/stage/ScreenshotCanvas.vue'
 import CreativeCanvas from '@/components/stage/CreativeCanvas.vue'
 import CropCanvas from '@/components/stage/CropCanvas.vue'
+import { useAutopilot } from '@/composables/useAutopilot'
 import { useExport } from '@/composables/useExport'
 import { useImageUpload } from '@/composables/useImageUpload'
 import { usePanelWidth } from '@/composables/usePanelWidth'
@@ -42,6 +43,7 @@ const { dragging } = useImageUpload()
 const { exporting, exportJob, exportHostEl, progress, exportActive, exportAll } = useExport()
 const { panelWidth, startPanelDrag, resetPanelWidth } = usePanelWidth()
 usePersistence()
+useAutopilot()
 
 function setExportHost(el: unknown) {
   exportHostEl.value = el instanceof HTMLElement ? el : null
@@ -135,7 +137,7 @@ const cropJob = computed(() => {
 <template>
   <div class="flex h-full flex-col bg-surface-950 text-ink-100">
     <!-- 顶栏 -->
-    <header class="flex h-13 shrink-0 items-center gap-4 border-b border-line-800 px-4">
+    <header data-autopilot-hide class="flex h-13 shrink-0 items-center gap-4 border-b border-line-800 px-4">
       <div class="flex items-center gap-2.5">
         <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden>
           <rect x="7" y="3" width="18" height="26" rx="5" fill="#3b6fff" />
@@ -199,9 +201,9 @@ const cropJob = computed(() => {
     </header>
 
     <!-- 工作台切换条 -->
-    <ModeSwitch />
+    <ModeSwitch data-autopilot-hide />
 
-    <div class="flex min-h-0 flex-1">
+    <div data-autopilot-hide class="flex min-h-0 flex-1">
       <!-- 左侧表单面板（右缘手柄可拖拽调宽，最小 = 默认 320px） -->
       <div class="relative shrink-0">
         <aside

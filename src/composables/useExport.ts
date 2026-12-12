@@ -445,6 +445,14 @@ export function useExport() {
     return { kind: 'screenshot' as const, item, width, height }
   }
 
+  /**
+   * 无头模式用：把单张截图渲染成 dataURL（已剥离 alpha），不触发下载。
+   * UI 的导出按钮与 CLI 共用同一条渲染管线，避免两套实现漂移。
+   */
+  async function renderScreenshotItem(item: CanvasItem): Promise<string> {
+    return renderJob(screenshotJob(item))
+  }
+
   /** 导出当前条目（按当前工作台分发） */
   async function exportActive() {
     if (exporting.value) return
@@ -664,5 +672,7 @@ export function useExport() {
     exportCreativeAll,
     exportCropActive,
     exportCropAllSizes,
+    /** 无头模式用：渲染单张截图并返回 dataURL */
+    renderScreenshotItem,
   }
 }

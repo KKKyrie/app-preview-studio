@@ -146,6 +146,35 @@ npm run preview    # 预览构建产物
 
 > 5244 × 2950 的安全区仅占画布 8.7% 且垂直偏上 334px，是所有尺寸中最难排的。
 
+## 🤖 无头 / AI Agent 模式
+
+不需要打开页面点按：一条命令把项目渲染成符合 App Store 规格的 PNG。
+
+```bash
+npm run shots -- --job docs/examples/shots.job.json
+```
+
+`job.json`（v1）：
+
+```json
+{
+  "project": "milkbuddy.aps.json",
+  "out": "out",
+  "naming": "{project}_{sizeId}_{index}",
+  "exports": [
+    { "sizeId": "iphone-6.5-1284x2778", "orientation": "portrait", "items": "all" }
+  ]
+}
+```
+
+- `project` 可选：本工具导出的 `.aps.json`（含图片与品牌 logo）；不写就用应用默认项目
+- `exports[].items`：`"all"` 或下标数组（`[0,2]`，从 0 开始）
+- 产物：`out/` 下的 PNG + `report.json`（尺寸 / colorType / 字节数 / 哈希）
+- 校验：像素尺寸必须匹配所选档位，且 **colorType 必须为 2（无 alpha）**，否则退出码 1
+- 其他参数：`--no-build`（复用 dist）、`--headed`（打开可见窗口调试）、`--chrome <path>`、`--snapshot <file>`（把当前项目导出为 `.aps.json`）
+
+Agent 也可以直接驱动页面：`?autopilot=1&project=<url>` 会隐藏外壳并暴露 `window.__APS__`（`ready / project / snapshot / setSize / render / count`）。契约见 `AGENTS.md`。
+
 ## 🧪 验证脚本
 
 需要本机安装 Chrome，且 `npm run dev` 正在运行：

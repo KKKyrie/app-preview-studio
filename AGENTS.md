@@ -135,6 +135,23 @@ APP_URL=http://localhost:5175/ npm run verify:creative
 
 `App.vue` 底部有个 `fixed -left-[100000px]` 的隐藏容器，`useExport` 在其中按 1:1 渲染后 `domToPng`。`CreativeCanvas` 与 `CropCanvas` 在那里必须传 `overlay="false"` —— 安全区叠加层绝不能进导出成品。
 
+## 无头模式（AI Agent 入口）
+
+`scripts/shots.mjs` 是 Agent 的唯一入口；它驱动**同一个应用**在 headless Chrome 里渲染，不允许另写一套画布代码。
+
+契约：
+
+- 页面：`/?autopilot=1[&project=<url>]`。`useAutopilot` 提供 `useAutopilot()`，在 App.vue 调用；它只做三件事：载入项目、暴露 `window.__APS__`、给 `<html>` 加 `data-autopilot`。
+- 隐藏要求：外壳元素标 `data-autopilot-hide`（header / ModeSwitch / 主体布局），由 main.css 隐藏；**隐藏导出容器不能 display:none**（拿不到布局，domToPng 会产出空白）。
+- `window.__APS__`：
+  - `ready()` → Promise<boolean>：项目 hydrate + `document.fonts.ready` + 一帧之后 resolve
+  - `project()` / `snapshot()`：概要 / 完整快照（`snapshot({withImages:true})`，可直接落盘成 `.aps.json`）
+  - `setSize(sizeId, orientation)` → 返回画布尺寸；未知 sizeId 直接 throw
+  - `render(index)` → `{ dataUrl, width, height }`；dataURL **已剥离 alpha**（复用 `renderJob`）
+  - `sizes()` / `count()`
+- CLI 校验：PNG IHDR 尺寸必须等于所选档位（横屏交换宽高），colorType 必须为 2；任何一项失败退出码 1，并在 report.json 里列出原因。
+- 加了新的画布能力（版式 / 字体 / 主题）不需要改 CLI —— 只要 `renderScreenshotItem` 走的是同一个 `renderJob`。
+
 ## 陷阱清单（都真踩过）
 
 - **导出 PNG 必须无 alpha 通道**（Apple 硬性要求）。像素全不透明 ≠ 没有 alpha 通道：modern-screenshot 输出的是 `colorType 6`（RGBA）。末端由 `flattenToOpaquePng()` 重绘到 `alpha:false` 画布剥离。校验方式是读 PNG 第 25 字节（IHDR colorType），`2` 才是 RGB。

@@ -85,3 +85,9 @@ input[type='range']::-moz-range-thumb {
   border: 2px solid var(--color-surface-950);
   cursor: pointer;
 }
+
+/* ── 无头模式：隐藏所有可交互外壳，只保留隐藏导出容器 ──
+   注意不能用 display:none 隐藏导出容器本身，否则 domToPng 拿不到布局。 */
+html[data-autopilot='1'] [data-autopilot-hide] {
+  display: none !important;
+}
