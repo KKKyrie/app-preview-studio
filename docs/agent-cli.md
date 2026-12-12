@@ -1,62 +1,184 @@
 # 无头 CLI 与 Agent 接入（交接文档）
 
-> 状态：**第一层已落地**（无头入口 + 单语言 CLI），后续按本文档继续。
-> 决策：**只做 CLI**，不做 MCP / 在线 API / 多语言批处理（多语言写进「扩展点」）。
-> 对应提交：`4bc6f79`（本地 main，未推送）。
+> **一句话**：给 App Preview Studio 加了一层无头入口和一条 CLI，让 AI Agent 不点界面就能把项目渲染成符合 App Store 规格的截图；本文交代背景、目标、做法、边界与后续扩展。
+>
+> 状态：**第一层已落地**（无头入口 + 单语言 CLI）。
+> 决策：**只做 CLI**；不做 MCP、在线 API、多语言批处理（后者写进扩展点）。
+> 代码提交：`4bc6f79`（功能）、`d845bc9`（文档与注释）。本地 main，未推送。
 
-## 1. 背景与结论
+---
 
-目标：让 AI Agent 不点界面就能用这个项目生成符合 App Store 规格的截图。
+## 1. 背景
 
-调研结论：**原来的工作流完全交互式**（点面板、选图、点导出），Agent 不可用；但底座很好：
+### 1.1 这个项目原本是怎么用的
 
-- 项目快照 `.aps.json` 已能完整描述项目（含图片 dataURL、品牌 logo、全部排版比率），导入有 normalize 与版本迁移；
-- 导出管线已经工程化（1:1 隐藏容器渲染、字体按用量内嵌、剥离 alpha、ZIP）；
-- 验证脚本已经能用 puppeteer 驱动真实页面，证明无头可行。
+App Preview Studio 是一个纯前端工具（Vue 3 + Vite）：上传 App 截图 → 选官方尺寸 → 套版式 / 手机边框 / 主题 → 导出 PNG。它的完整工作流是**人在浏览器里点点点**：
 
-缺口只有四类：**无头入口、任务格式、机器可读结果、批处理**。本次只解决前三类中的「单语言单任务」，批处理留作扩展。
+1. 打开页面，左侧面板一张张添加截图、上传图片；
+2. 选尺寸（iPhone 6.5 / iPad 13）、方向、版式、边框、主题、字体；
+3. 填主标题 / 副标题、上品牌 logo；
+4. 点「导出当前」或「批量导出 ZIP」。
 
-## 2. 已实现内容
+它的数据存在浏览器里（配置 localStorage、图片 IndexedDB），也支持导出 / 导入 `.aps.json` 做跨设备迁移。画布在隐藏容器里按 1:1 像素渲染，导出端会剥离 alpha 通道（Apple 硬性要求）。
 
-### 2.1 无头入口
+### 1.2 为什么现在要做 Agent 化
 
-文件：`src/composables/useAutopilot.ts`（新增，App.vue 中调用）
+这次的真实起点是 MilkBuddy 1.7.0 发版：新版本加了辅食记录，但商店截图还是 1.6.0 的旧界面。要补一套五语言、多尺寸的商店图，按原来的方式意味着：
 
-- 触发：`/?autopilot=1`，可选 `&project=<url>` 自动载入项目 JSON。
-- 行为：载入项目 → 等 `document.fonts.ready` → 等一帧 → 暴露 API；给 `<html>` 打 `data-autopilot="1"`。
-- 隐藏外壳：header / ModeSwitch / 主体布局标 `data-autopilot-hide`，由 `src/assets/main.css` 隐藏。
-  **隐藏导出容器本身不能 `display:none`**，否则 `domToPng` 拿不到布局，导出空白。
-- `window.__APS__` 契约：
+- 每张截图手动导入、手动调版式、手动导出；
+- 五种语言改五遍文案、点五遍导出；
+- 尺寸换一次（6.5 ↔ 13、竖 ↔ 横）就要重看一遍排版。
 
-| 方法 | 说明 |
-| :-- | :-- |
-| `ready()` | `Promise<boolean>`，项目与字体就绪 |
-| `project()` | 名称 / 条目数 / 当前尺寸 / 方向 / 画布像素 |
-| `snapshot()` | 完整快照（`withImages:true`），可直接落盘成 `.aps.json` |
-| `setSize(sizeId, orientation)` | 切换画布；未知 id 直接 throw |
-| `render(index)` | `{ dataUrl, width, height }`，dataURL **已剥离 alpha** |
-| `sizes()` / `count()` | 可选尺寸表 / 截图数量 |
+这类工作重复、机械、可枚举，正是 Agent 应该接手的部分。于是提出一个问题：**如果让任何一个 AI Agent 来用这个项目，方便吗？**
 
-### 2.2 复用同一条渲染管线
+### 1.3 调研结论（问题的答案）
 
-文件：`src/composables/useExport.ts`
+**不方便。** 不是因为渲染能力不够，而是因为所有能力都关在「点击」后面：
 
-- 新增 `renderScreenshotItem(item)`，内部就是 `renderJob(screenshotJob(item))`。
-- 页面导出按钮与 CLI **共用字体内嵌、图片解码收敛、剥 alpha** 的全部逻辑；没有第二套画布。
+| # | 缺口 | 证据 |
+| :-- | :-- | :-- |
+| 1 | 载入项目只能手点「导入」 | 入口是 `<input type=file>`，没有 URL 参数 / JS API / CLI |
+| 2 | 导出只会触发浏览器下载 | `downloadUrl()` 走 `a.download`，调用方拿不到字节 |
+| 3 | 没有无头入口 | 只有零散的验证脚本，且要求手动起 dev server |
+| 4 | 没有任务格式 | 只有面向 UI 的 localStorage 快照，没有「job → 产物」契约 |
+| 5 | 没有机器可读结果 | 没有退出码、没有 report，Agent 无法判断成功与否 |
+| 6 | 没有批处理 | 一个项目一套文案；多语言要手工改五次 |
+| 7 | 环境硬编码 | Chrome 路径写死 macOS，验证脚本假设端口 5173 |
 
-### 2.3 CLI
+但底座反而很好，这是本次能低成本落地的原因：
 
-文件：`scripts/shots.mjs`（新增），入口 `npm run shots`。
+- `.aps.json` 快照**自带图片 dataURL 与品牌 logo**（`snapshot({withImages:true})`），一个文件就是一个完整任务；
+- 导出管线已经工程化：`renderJob` → 隐藏容器 1:1 渲染 → 按用量内嵌 webfont → `flattenToOpaquePng` 剥 alpha；
+- 已有 puppeteer 驱动真实页面的验证脚本，证明「无头渲染同一套画布」可行；
+- 版式 / 主题 / 字体 / 尺寸全是代码里的 ID 常量，天然可被引用。
+
+结论：缺的是**包装层**（入口、契约、校验），不是重写渲染。
+
+---
+
+## 2. 目标与边界
+
+### 2.1 目标
+
+让 Agent 用**一条命令**完成「项目 → 符合规格的 PNG」：
 
 ```bash
-npm run shots -- --job docs/examples/shots.job.json
-npm run shots -- --job job.json --no-build --headed
-npm run shots -- --job job.json --snapshot project.aps.json
+npm run shots -- --job job.json
 ```
 
-参数：`--job`（必填）、`--out`、`--no-build`、`--headed`、`--chrome <path>`、`--snapshot <file>`。
+成功标准（Agent-ready）：
 
-job 格式（v1）：
+1. 无需打开页面、无需点击、无弹窗、无下载确认；
+2. 产物落在指定目录，文件名可预测；
+3. 每一张都自动校验：像素尺寸正确、**无 alpha 通道**；
+4. 失败时退出码非 0，并给出具体是哪张、为什么；
+5. 同一份 job 重复执行结果一致（渲染参数与字体都确定）；
+6. 页面侧与 CLI 共用同一套渲染，不允许出现「UI 好看、导出不对」。
+
+### 2.2 非目标（本次明确不做）
+
+- 多语言批处理（五语言一次出全套）——扩展点 §8.1；
+- 创意素材 / 图片裁剪两个工作台的 CLI ——扩展点 §8.2；
+- MCP server / 在线 API / 云端渲染；
+- 自动上传 App Store Connect（文案与上传另有一套流程）；
+- 改变现有 UI、交互或存档格式。
+
+---
+
+## 3. 方案设计
+
+### 3.1 总体架构
+
+```
+job.json ──► scripts/shots.mjs
+                 │  1. 构建（可选复用 dist）
+                 │  2. 起本地静态服务（dist + /__project.json）
+                 │  3. headless Chrome 打开 /?autopilot=1
+                 ▼
+        App（Vue，同一套画布）
+          useAutopilot → window.__APS__
+            ready / project / snapshot / setSize / render / count
+                 │  4. render(index) 复用 useExport.renderJob
+                 │     隐藏容器 1:1 渲染 → 字体内嵌 → 剥 alpha
+                 ▼
+        CLI 5. 解码 dataURL → 落盘 → 读 IHDR 校验 → report.json
+```
+
+### 3.2 为什么这么拆
+
+**不改渲染，只加驱动。** 如果把渲染逻辑抽出来重写成 Node 端 Canvas，就会有两套实现：版式、字体、边框、主题任何一处更新都可能只改一边，UI 与导出开始漂移。这次的做法是：
+
+- 页面里加一个 `useAutopilot`，只在 `?autopilot=1` 时生效；
+- 它暴露 `window.__APS__`，内部调用 `useExport` 的**同一个** `renderJob`；
+- CLI 用 Chrome 打开这个页面，通过 `page.evaluate` 驱动。
+
+### 3.3 备选方案与否决理由
+
+| 方案 | 为什么不选 |
+| :-- | :-- |
+| 用 puppeteer 模拟点击现有 UI | 依赖面板 DOM 与滚动位置，任何 UI 调整都会挂；也不稳定（字体加载、动画时序） |
+| 重写一套 Node/Canvas 渲染 | 两套渲染必然漂移；字体、版式、边框全部要复刻 |
+| 起一个 HTTP 服务提供渲染 API | 需要常驻进程与端口管理；Agent 环境不一定允许；CLI 已足够 |
+| MCP server | 只在需要结构化工具调用的 Agent 里有收益；CLI 覆盖面更大，先不做 |
+
+---
+
+## 4. 实现明细
+
+### 4.1 文件清单
+
+| 文件 | 类型 | 作用 |
+| :-- | :-- | :-- |
+| `src/composables/useAutopilot.ts` | 新增 | 无头入口：载入项目、暴露 `window.__APS__`、打 `data-autopilot` |
+| `src/composables/useExport.ts` | 修改 | 新增 `renderScreenshotItem`，复用 `renderJob` |
+| `src/App.vue` | 修改 | 调用 `useAutopilot()`；给外壳加 `data-autopilot-hide` |
+| `src/assets/main.css` | 修改 | `html[data-autopilot='1'] [data-autopilot-hide] { display:none }` |
+| `scripts/shots.mjs` | 新增 | CLI：job 解析、静态服务、Chrome 驱动、落盘、校验、report |
+| `package.json` | 修改 | `"shots": "node scripts/shots.mjs"` |
+| `docs/examples/shots.job.json` | 新增 | 可直接跑的最小 job |
+| `README.md` / `AGENTS.md` | 修改 | 入口说明 / 无头契约摘要 |
+
+### 4.2 无头入口契约
+
+触发：`/?autopilot=1`（可选 `&project=<url>`）。
+
+初始化顺序（决定 CLI 什么时候可以开始导出）：
+
+1. fetch `project` 并 `store.hydrate(json)`（失败 → `ready()` resolve false）；
+2. `await document.fonts.ready`；
+3. 等一帧（确保尺寸 / 文案 / 品牌进入布局）；
+4. `ready()` resolve true。
+
+`window.__APS__`：
+
+| 方法 | 返回 | 说明 |
+| :-- | :-- | :-- |
+| `ready()` | `Promise<boolean>` | 项目 + 字体 + 首帧就绪 |
+| `project()` | `{ name, items, sizeId, orientation, canvas }` | 概要，用于日志与缺省 exports |
+| `snapshot()` | `ProjectSnapshot`（含图片） | 可直接落盘成 `.aps.json` |
+| `sizes()` | `[{ id, group, display, width, height }]` | 竖屏基准尺寸 |
+| `setSize(id, orientation)` | 画布像素 | 未知 id 抛错 |
+| `render(index)` | `{ dataUrl, width, height }` | dataURL 已剥 alpha；越界抛错 |
+| `count()` | `number` | 截图数量 |
+
+隐藏规则：
+
+- 可交互外壳（header / ModeSwitch / 主体布局）标 `data-autopilot-hide`，由 CSS 隐藏；
+- **隐藏导出容器不能 `display:none`**。它需要真实布局，`domToPng` 才能拿到 1:1 像素；
+- 无头模式不渲染面板，但导出容器照常挂载。
+
+### 4.3 CLI 参数
+
+| 参数 | 作用 |
+| :-- | :-- |
+| `--job <file>` | 必填，任务文件 |
+| `--out <dir>` | 覆盖 job 里的输出目录（相对 job 文件） |
+| `--no-build` | 复用现有 `dist/`，跳过 `npm run build` |
+| `--headed` | 打开可见 Chrome，用于调试 |
+| `--chrome <path>` | 指定浏览器；也可用 `CHROME_PATH` |
+| `--snapshot <file>` | 只导出当前项目快照为 `.aps.json`，不导出 PNG |
+
+### 4.4 job 格式（v1）
 
 ```json
 {
@@ -69,83 +191,173 @@ job 格式（v1）：
 }
 ```
 
-- `project` 相对 job 文件；也可用 `projectData` 内联；都不写则用应用默认项目。
-- `items`：`"all"` 或下标数组（**从 0 开始**）。
-- `exports` 缺省：项目自身尺寸 + 全部条目。
-- 命名占位符：`{project}`、`{sizeId}`、`{index}`（补零两位）、`{width}`、`{height}`。
+| 字段 | 必填 | 说明 |
+| :-- | :-- | :-- |
+| `project` | 否 | `.aps.json` 路径，相对 job 文件；可用 `projectData` 内联；都缺省则用应用默认项目 |
+| `out` | 否 | 输出目录，默认 job 同级 `out/` |
+| `naming` | 否 | 文件名模板，默认 `{project}_{sizeId}_{index}` |
+| `exports` | 否 | 缺省：项目自身尺寸 + 全部条目 |
+| `exports[].sizeId` | 是 | 见 `__APS__.sizes()` |
+| `exports[].orientation` | 否 | `portrait`（默认）/ `landscape` |
+| `exports[].items` | 否 | `"all"` 或下标数组（**从 0 开始**），如 `[0,2]` |
 
-流程：构建（可用 `--no-build` 跳过）→ 本地静态服务（dist + `/__project.json`）→ headless Chrome 打开 autopilot 页 → 逐项 `setSize` / `render` → 落盘 → 校验 → 写 `report.json`。
+命名占位符：`{project}`、`{sizeId}`、`{index}`（两位补零）、`{width}`、`{height}`；非法字符会被替换成 `_`。
 
-校验（任一失败退出码 1）：
+### 4.5 校验与产物
 
-- PNG 签名与 IHDR 可解析；
-- 像素尺寸等于所选档位（横屏交换宽高）；
-- **colorType 必须为 2（无 alpha）**；
-- 未知 sizeId / 无截图 / 渲染异常都会进 `report.errors`。
+CLI 对每张图做三项校验，任一失败都会进 report 并让退出码为 1：
 
-`report.json` 字段：`generatedAt`、`chrome`（版本）、`project`、`exports[]`（file / sizeId / orientation / index / width / height / colorType / bytes / sha256 前 16 位）、`errors[]`。
+1. PNG 可解析（签名 + IHDR）；
+2. 像素宽高等于所选档位（横屏交换宽高）；
+3. `colorType === 2`（RGB，无 alpha）。
 
-### 2.4 文档与示例
+`report.json`：
 
-- `docs/examples/shots.job.json`：可直接跑的最小 job。
-- README 增加「无头 / AI Agent 模式」；AGENTS.md 增加「无头模式」契约。
+```json
+{
+  "generatedAt": "…",
+  "chrome": "HeadlessChrome/…",
+  "project": "milkbuddy.aps.json",
+  "exports": [
+    {
+      "file": "…png", "sizeId": "…", "orientation": "portrait", "index": 1,
+      "width": 1284, "height": 2778, "colorType": 2,
+      "bytes": 656301, "sha256": "…（前 16 位）"
+    }
+  ],
+  "errors": []
+}
+```
 
-## 3. 实测记录（2026-12-12）
+退出码：`0` 全部通过；`1` 有任何失败（未知尺寸、无截图、渲染异常、尺寸/alpha 不符）。
 
-| 场景 | 结果 |
-| :-- | :-- |
-| 默认项目 → iPhone 6.5 1284×2778 | 1 张，colorType=2 |
-| 载入 `.aps.json` → 1242×2688 竖屏 + 2752×2064 横屏 | 2 张，尺寸自动交换，全部通过 |
-| 未知 sizeId | 退出码 1，打印「job 里的尺寸未知」 |
-| `npm run verify:export` | PASS（尺寸 / 无 alpha / 无页面错误） |
-| `npm run verify:workflow` | 全部通过（批量 ZIP、刷新恢复、无页面错误） |
-| `npm run typecheck` | 通过 |
+### 4.6 安全边界
 
-复现命令：
+- 全程本地：静态服务只绑定 `127.0.0.1`，不上传任何图片；
+- 只读输入：CLI 不修改项目 JSON，不改仓库文件；
+- 不删产物：只写 `out/` 与 `report.json`，不清理其它目录；
+- 构建是显式的：默认 `npm run build`，`--no-build` 才会复用 dist，避免「以为是新代码，其实是旧产物」。
+
+---
+
+## 5. 实测记录（2026-12-12）
+
+| 场景 | 命令 | 结果 |
+| :-- | :-- | :-- |
+| 默认项目 → 6.5 竖屏 | `node scripts/shots.mjs --job /tmp/aps-test/job.json --no-build` | 1 张 1284×2778，colorType=2 |
+| 载入 `.aps.json` → 两尺寸 | job2：1242×2688 竖 + iPad 13 横屏 | 2 张：1242×2688 / 2752×2064，全部通过 |
+| 快照导出 | `--snapshot sample.aps.json` | 生成 581B 项目文件，可再次载入 |
+| 非法尺寸 | `sizeId: "nope"` | 退出码 1，输出「job 里的尺寸未知」 |
+| 现有导出回归 | `APP_URL=… npm run verify:export` | PASS（尺寸 / 无 alpha / 无页面错误） |
+| 现有工作流回归 | `APP_URL=… npm run verify:workflow` | 全部通过（ZIP、刷新恢复） |
+| 类型检查 | `npm run typecheck` | 通过 |
+
+复现：
 
 ```bash
 npm run build
 node scripts/shots.mjs --job docs/examples/shots.job.json --no-build
 ```
 
-## 4. 未实现（明确留白）
+---
 
-1. **多语言批处理**：一个 job 只有一套文案。App Store 五语言需要按语言替换 `items[].headline/subtitle` 与 `brand.name`，再分别导出。
-2. **创意素材 / 图片裁剪**：CLI 只接了截图工作台；另两个工作台的 `render` 没暴露。
-3. **MCP / 在线 API**：不做；CLI 对能跑 shell 的 Agent 已足够。
-4. **CI 集成**：没有流水线；`report.json` + 退出码已具备挂 CI 的条件。
+## 6. 已知限制
 
-## 5. 扩展点（按优先级）
+1. **单语言**：一个 job 只有一套文案。五语言需要五份项目或等扩展点 §8.1。
+2. **只覆盖截图工作台**：创意素材 / 图片裁剪没有 CLI。
+3. **PNG 走 CDP base64**：10 张 1284×2778 约几十 MB，串行传输需要几秒到十几秒；功能正确，速度可再优化（见 §8.3）。
+4. **依赖本地 Chrome**：没有内置 Chromium；非 macOS 需设 `CHROME_PATH`。
+5. **字体差异**：导出依赖页面内嵌的 webfont；如果新增字体没被 `useExport` 的收集逻辑覆盖，会回退系统字体（这是原有逻辑，不是 CLI 引入的）。
 
-1. job 增加 `locales`：
+---
+
+## 7. 维护约定（改这块之前先看）
+
+1. **单一渲染源**：新增导出能力必须走 `renderJob`；禁止在 CLI 或脚本里另写 Canvas/SVG 渲染。
+2. **新增外壳元素**：任何顶栏 / 面板 / 布局容器都要标 `data-autopilot-hide`，否则无头模式会露出残影或撑坏布局。
+3. **导出容器**：保持 `aria-hidden`，不能被 `display:none`；它是 1:1 渲染宿主。
+4. **改完必跑**：`npm run typecheck`、`verify:export`、`verify:workflow`；动到创意/裁剪再跑 `verify:creative` / `verify:crop`。
+5. **不改存档格式**：`.aps.json` 的 `version` 与迁移逻辑是用户资产，CLI 只读不写。
+6. **提交**：仓库习惯本地 commit，推送前先问。
+
+---
+
+## 8. 扩展点
+
+### 8.1 多语言批处理（最高优先级）
+
+job 增加 `locales`：
 
 ```json
 {
+  "project": "base.aps.json",
   "locales": {
-    "zh-Hans": { "headlines": ["..."], "subtitles": ["..."], "brand": "..." },
-    "en": { "...": "..." }
-  }
+    "zh-Hans": { "headlines": ["…", "…"], "subtitles": ["…", "…"], "brand": "…" },
+    "en":      { "headlines": ["…", "…"], "subtitles": ["…", "…"], "brand": "…" }
+  },
+  "out": "out",
+  "naming": "{locale}/{index}_{sizeId}"
 }
 ```
 
-   CLI 对每个语言：`structuredClone(project)` → 按下标替换文案 → `__APS__.loadProject` → 导出到 `out/<locale>/`。文案按 index 对齐最稳，避免依赖条目 id。
-2. `setMode('creative'|'crop')` + 对应渲染函数：需要先看 `useExport` 里两套 job 的构造（`creativeJob` / `cropJob`），并给 autopilot 加 `mode` 与 `renderCreative/renderCrop`。
-3. 大数据量优化：目前每张 PNG 以 base64 经 CDP 回传，10 张 ~ 几十 MB；如需更快，可改成在页面内触发 Blob 下载 + `Browser.setDownloadBehavior` 指定目录（不改变校验逻辑）。
-4. `--json`：把 report 打到 stdout，供 CI 直接解析。
+实现思路（不改页面）：
 
-## 6. 维护约定（改之前先看）
+1. CLI 对每个 locale：`structuredClone(project)`；
+2. 按 **下标** 替换 `items[i].headline.text` / `subtitle.text`（下标比 item id 稳定，Agent 生成时可控），`brand.name` 同理；
+3. `__APS__.loadProject(clone)` → `setSize` → `render` → 输出到 `out/<locale>/`；
+4. 校验加一条：文案溢出（需要页面提供测量 API，或在 `render` 里返回溢出标记）。
 
-- **单一渲染源**：新增导出相关能力必须走 `renderJob`；禁止在 CLI 或脚本里另写 Canvas/SVG 渲染。
-- **外壳新增元素**：任何新的顶栏 / 面板容器都要加 `data-autopilot-hide`，否则无头模式下会挡住或影响布局。
-- **导出容器**：保持 `aria-hidden` 且**不可** `display:none`；它是 1:1 渲染宿主。
-- **改完必跑**：`npm run typecheck`、`verify:export`、`verify:workflow`；动到创意/裁剪再跑 `verify:creative` / `verify:crop`。
-- **Chrome**：默认 macOS 路径，其他平台用 `CHROME_PATH` 或 `--chrome`。
-- **提交**：仓库习惯是本地 commit，推送前先问。
+### 8.2 创意素材 / 图片裁剪
 
-## 7. 交接阅读顺序
+需要：
 
-1. 本文档
-2. `src/composables/useAutopilot.ts`（入口与 API）
-3. `scripts/shots.mjs`（job → 产物 → 校验）
-4. `src/composables/useExport.ts` 的 `renderJob` / `flattenToOpaquePng`
-5. `AGENTS.md` 的无头模式契约与陷阱清单
+- `__APS__.setMode('creative' | 'crop')`（`stores/mode.ts` 已有 `setMode`）；
+- 对应 `renderCreative(index)` / `renderCrop(index)`，内部复用 `creativeJob` / `cropJob`；
+- job 增加 `workspace` 字段与各自的导出尺寸表（安全区 / 比例不同）。
+
+### 8.3 性能与 CI
+
+- 大项目可改为页面内触发 Blob 下载 + `Browser.setDownloadBehavior` 指定目录，省掉 base64 回传；
+- `--json` 把 report 打到 stdout，CI 直接解析；
+- 固定 Chrome 版本并写进 report（已记录版本号），便于定位像素差异。
+
+---
+
+## 9. 排错
+
+| 现象 | 原因 | 处理 |
+| :-- | :-- | :-- |
+| `应用初始化失败（ready 返回 false）` | 项目 JSON 格式不对 / hydrate 失败 / 字体加载超时 | 用本工具导出的 `.aps.json`；看控制台日志 |
+| 导出空白图 | 导出容器被 `display:none` 或未挂载 | 检查 `data-autopilot-hide` 是否误加在导出容器上 |
+| `colorType=6` | 剥 alpha 逻辑被绕过 | 确认走的是 `renderScreenshotItem` → `flattenToOpaquePng` |
+| 尺寸不符 | 横竖屏未交换宽高 | 校验用的是 `orientation` 交换后的期望值 |
+| 找不到 Chrome | 非 macOS / 自定义安装 | `CHROME_PATH=/path ` 或 `--chrome` |
+| 端口冲突 | 不适用 | CLI 用随机端口，不占 5173 |
+
+---
+
+## 10. 交接清单
+
+阅读顺序：
+
+1. 本文档；
+2. `src/composables/useAutopilot.ts`（入口与 API）；
+3. `scripts/shots.mjs`（job → 产物 → 校验）；
+4. `src/composables/useExport.ts` 的 `renderJob` / `flattenToOpaquePng`；
+5. `AGENTS.md`（无头模式契约 + 历史陷阱）。
+
+开工前确认：
+
+- [ ] 本机有 Chrome（或设置 `CHROME_PATH`）
+- [ ] `npm install` 完成（puppeteer-core 已在 devDependencies）
+- [ ] `npm run build` 能过
+- [ ] 用 `docs/examples/shots.job.json` 跑一次，确认产物与 `report.json`
+
+---
+
+## 11. 变更记录
+
+| 日期 | 提交 | 内容 |
+| :-- | :-- | :-- |
+| 2026-12-12 | `4bc6f79` | 无头入口 + CLI + 示例 job + README/AGENTS 入口 |
+| 2026-12-12 | `d845bc9` | 本交接文档与代码注释 |

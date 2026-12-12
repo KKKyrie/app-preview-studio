@@ -1,5 +1,4 @@
 {
-  "project": "milkbuddy-1.7.0.aps.json",
   "out": "out",
   "naming": "{project}_{sizeId}_{index}",
   "exports": [
