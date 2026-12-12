@@ -101,6 +101,36 @@ export interface CanvasItem {
   themeOverrides: Partial<ThemeTokens>
 }
 
+/**
+ * 可复用的视觉风格（style profile）。
+ *
+ * 只包含「怎么画」，不包含「画什么」：文案 text、截图 image 都不在这里。
+ * 这样同一份风格可以套到不同语言 / 不同截图组上，而画面观感保持一致。
+ *
+ * 所有字段都可选：缺省 = 保留项目里每个条目自己的值。
+ * `--style-out` 只会提取所有条目**共同**的字段，避免把有意为之的版式差异压平。
+ */
+export interface ProjectStyle {
+  version: number
+  name?: string
+  themeId?: string
+  frameId?: string
+  /** 版式；只有显式给出时才会覆盖所有条目 */
+  layoutId?: string
+  /** 主标题视觉参数（不含 text） */
+  headline?: Partial<Omit<TextSpec, 'text'>>
+  /** 副标题视觉参数（不含 text） */
+  subtitle?: Partial<Omit<TextSpec, 'text'>>
+  /** 布局参数；只在同时给出 layoutId 时生效 */
+  params?: Record<string, number>
+  /** 边框视觉参数；只在同时给出 frameId 时生效 */
+  frame?: Partial<FrameOptions>
+  /** 主题 token 覆盖 */
+  themeOverrides?: Partial<ThemeTokens>
+  /** 品牌视觉（logo / 名字 / 尺寸） */
+  brand?: Partial<BrandSpec>
+}
+
 /** 创意素材条目：一个「变体」的全部配置 */
 export interface CreativeItem {
   id: string

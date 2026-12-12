@@ -3,6 +3,7 @@ import { onMounted } from 'vue'
 import { useExport } from '@/composables/useExport'
 import { SIZES } from '@/constants/sizes'
 import { useProjectStore } from '@/stores/project'
+import type { ProjectStyle } from '@/types'
 
 /**
  * 无头 / Agent 自动化入口。
@@ -13,6 +14,8 @@ import { useProjectStore } from '@/stores/project'
  *   project() → 概要（名称 / 条目数 / 当前尺寸）
  *   snapshot() → 完整项目快照（含图片 dataURL）
  *   setSize(id, orientation) → 设置画布尺寸
+ *   style() → 提取当前项目所有条目共同的视觉风格（不含文案 / 截图）
+ *   applyStyle(style) → 套用视觉风格，保留文案 / 截图，返回套用后的实际风格
  *   render(index) → { dataUrl, width, height } 单张渲染（已剥离 alpha）
  *   count() → 截图数量
  *
@@ -68,13 +71,20 @@ export function useAutopilot() {
       orientation: store.orientation,
       canvas: { ...store.canvasSize },
     }),
-    snapshot: () => store.snapshot({ withImages: true }),
+    // 必须先转成纯 JSON：CDP 的 returnByValue 不会展开 Vue reactive proxy，
+    // 否则 headline / params / frame 等嵌套对象传到 CLI 时全变成 {}。
+    snapshot: () => JSON.parse(JSON.stringify(store.snapshot({ withImages: true }))),
     setSize: (sizeId: string, orientation: 'portrait' | 'landscape' = 'portrait') => {
       if (!SIZES.some((size) => size.id === sizeId)) throw new Error(`未知尺寸：${sizeId}`)
+      if (orientation !== 'portrait' && orientation !== 'landscape') {
+        throw new Error(`未知方向：${String(orientation)}`)
+      }
       store.sizeId = sizeId
       store.orientation = orientation
       return { ...store.canvasSize }
     },
+    style: () => store.extractStyle(),
+    applyStyle: (style: Partial<ProjectStyle>) => store.applyStyle(style),
     render: async (index: number) => {
       const item = store.items[index]
       if (!item) throw new Error(`没有第 ${index} 张截图（共 ${store.items.length} 张）`)

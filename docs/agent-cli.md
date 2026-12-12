@@ -2,9 +2,9 @@
 
 > **一句话**：给 App Preview Studio 加了一层无头入口和一条 CLI，让 AI Agent 不点界面就能把项目渲染成符合 App Store 规格的截图；本文交代背景、目标、做法、边界与后续扩展。
 >
-> 状态：**第一层已落地**（无头入口 + 单语言 CLI）。
+> 状态：**第二层已落地**（无头入口 + 单语言 CLI + style profile + `verify:shots` 34 项回归）。
 > 决策：**只做 CLI**；不做 MCP、在线 API、多语言批处理（后者写进扩展点）。
-> 代码提交：`4bc6f79`（功能）、`d845bc9`（文档与注释）。本地 main，未推送。
+> 代码提交：`4bc6f79`（功能）、`d845bc9`（文档与注释）、本次（风格锁定与可靠性）。本地 main，未推送。
 
 ---
 
@@ -97,7 +97,7 @@ job.json ──► scripts/shots.mjs
                  ▼
         App（Vue，同一套画布）
           useAutopilot → window.__APS__
-            ready / project / snapshot / setSize / render / count
+            ready / project / snapshot / setSize / style / applyStyle / render / count
                  │  4. render(index) 复用 useExport.renderJob
                  │     隐藏容器 1:1 渲染 → 字体内嵌 → 剥 alpha
                  ▼
@@ -133,9 +133,15 @@ job.json ──► scripts/shots.mjs
 | `src/composables/useExport.ts` | 修改 | 新增 `renderScreenshotItem`，复用 `renderJob` |
 | `src/App.vue` | 修改 | 调用 `useAutopilot()`；给外壳加 `data-autopilot-hide` |
 | `src/assets/main.css` | 修改 | `html[data-autopilot='1'] [data-autopilot-hide] { display:none }` |
-| `scripts/shots.mjs` | 新增 | CLI：job 解析、静态服务、Chrome 驱动、落盘、校验、report |
-| `package.json` | 修改 | `"shots": "node scripts/shots.mjs"` |
+| `src/stores/project.ts` | 修改 | style profile 的 `applyStyle()` / `extractStyle()`（只覆盖视觉） |
+| `src/types/index.ts` | 修改 | `ProjectStyle` 类型契约 |
+| `src/data/themes.ts` | 修改 | 新增 `promo-soft`（由 MilkBuddy 推广图反推的柔光主题） |
+| `scripts/shots.mjs` | 新增 | CLI：job 解析、静态服务、Chrome 驱动、风格、落盘、校验、report |
+| `scripts/verify-shots.mjs` | 新增 | CLI 回归：出图 / style 字节级锁定 / 失败路径 report（34 项） |
+| `package.json` | 修改 | `"shots"`、`"verify:shots"` |
 | `docs/examples/shots.job.json` | 新增 | 可直接跑的最小 job |
+| `docs/examples/milkbuddy.style.json` | 新增 | 从 2026-09 官网推广图反推的风格样例 |
+| `docs/examples/shots.style.job.json` | 新增 | 套用上述风格的可直接跑 job |
 | `README.md` / `AGENTS.md` | 修改 | 入口说明 / 无头契约摘要 |
 
 ### 4.2 无头入口契约
@@ -155,9 +161,11 @@ job.json ──► scripts/shots.mjs
 | :-- | :-- | :-- |
 | `ready()` | `Promise<boolean>` | 项目 + 字体 + 首帧就绪 |
 | `project()` | `{ name, items, sizeId, orientation, canvas }` | 概要，用于日志与缺省 exports |
-| `snapshot()` | `ProjectSnapshot`（含图片） | 可直接落盘成 `.aps.json` |
+| `snapshot()` | `ProjectSnapshot`（含图片） | 可直接落盘成 `.aps.json`；**返回前已 JSON 往返转纯对象**，否则 CDP 会把 Vue reactive 的嵌套对象序列化成 `{}` |
 | `sizes()` | `[{ id, group, display, width, height }]` | 竖屏基准尺寸 |
-| `setSize(id, orientation)` | 画布像素 | 未知 id 抛错 |
+| `setSize(id, orientation)` | 画布像素 | 未知 id / orientation 抛错 |
+| `style()` | `ProjectStyle` | 提取所有条目共同的视觉字段，不含文案 / 截图 |
+| `applyStyle(style)` | `ProjectStyle` | 套用视觉风格并返回实际生效值；未知主题 / 边框 / 版式 / 字体抛错 |
 | `render(index)` | `{ dataUrl, width, height }` | dataURL 已剥 alpha；越界抛错 |
 | `count()` | `number` | 截图数量 |
 
@@ -177,14 +185,17 @@ job.json ──► scripts/shots.mjs
 | `--headed` | 打开可见 Chrome，用于调试 |
 | `--chrome <path>` | 指定浏览器；也可用 `CHROME_PATH` |
 | `--snapshot <file>` | 只导出当前项目快照为 `.aps.json`，不导出 PNG |
+| `--style <file>` | 渲染前套用 style profile（路径相对当前目录；优先级高于 `job.style`） |
+| `--style-out <file>` | 只提取当前项目风格为 style 文件，不导出 PNG |
 
 ### 4.4 job 格式（v1）
 
 ```json
 {
   "project": "milkbuddy.aps.json",
+  "style": "milkbuddy.style.json",
   "out": "out",
-  "naming": "{project}_{sizeId}_{index}",
+  "naming": "{project}_{style}_{sizeId}_{index}",
   "exports": [
     { "sizeId": "iphone-6.5-1284x2778", "orientation": "portrait", "items": "all" }
   ]
@@ -194,6 +205,7 @@ job.json ──► scripts/shots.mjs
 | 字段 | 必填 | 说明 |
 | :-- | :-- | :-- |
 | `project` | 否 | `.aps.json` 路径，相对 job 文件；可用 `projectData` 内联；都缺省则用应用默认项目 |
+| `style` | 否 | style 文件路径（相对 job 文件）或内联对象；只覆盖视觉，保留文案与截图 |
 | `out` | 否 | 输出目录，默认 job 同级 `out/` |
 | `naming` | 否 | 文件名模板，默认 `{project}_{sizeId}_{index}` |
 | `exports` | 否 | 缺省：项目自身尺寸 + 全部条目 |
@@ -201,7 +213,7 @@ job.json ──► scripts/shots.mjs
 | `exports[].orientation` | 否 | `portrait`（默认）/ `landscape` |
 | `exports[].items` | 否 | `"all"` 或下标数组（**从 0 开始**），如 `[0,2]` |
 
-命名占位符：`{project}`、`{sizeId}`、`{index}`（两位补零）、`{width}`、`{height}`；非法字符会被替换成 `_`。
+命名占位符：`{project}`、`{style}`、`{sizeId}`、`{index}`（两位补零）、`{width}`、`{height}`；非法字符会被替换成 `_`。未套用风格时 `{style}` 为 `default`。
 
 ### 4.5 校验与产物
 
@@ -218,6 +230,7 @@ CLI 对每张图做三项校验，任一失败都会进 report 并让退出码�
   "generatedAt": "…",
   "chrome": "HeadlessChrome/…",
   "project": "milkbuddy.aps.json",
+  "style": { "name": "milkbuddy-appstore-2026", "source": "milkbuddy.style.json", "hash": "404c0c7b60dec720" },
   "exports": [
     {
       "file": "…png", "sizeId": "…", "orientation": "portrait", "index": 1,
@@ -229,7 +242,55 @@ CLI 对每张图做三项校验，任一失败都会进 report 并让退出码�
 }
 ```
 
-退出码：`0` 全部通过；`1` 有任何失败（未知尺寸、无截图、渲染异常、尺寸/alpha 不符）。
+退出码：`0` 全部通过；`1` 有任何失败（未知尺寸 / 方向 / 主题、无截图、渲染异常、尺寸 / alpha 不符）。
+
+**失败也必须留下 report.json**：未知尺寸、`ready` 返回 false、页面 `pageerror`、风格应用失败都会写入 `errors`，而不是只打印后退出了事。Agent 判断失败原因只用看 report，不需要解析 stderr。
+
+### 4.6 风格锁定（style profile）
+
+AI 多次生成最容易跑偏的地方不是文案，而是视觉：这次用了亮色主题、下次换了边框、字号忽大忽小。style profile 把「上次那套视觉」变成一份可复用、可校验的数据。
+
+**只包含「怎么画」**：
+
+```json
+{
+  "version": 1,
+  "name": "milkbuddy-appstore-2026",
+  "themeId": "promo-soft",
+  "frameId": "island",
+  "layoutId": "text-top",
+  "headline": { "size": 0.095, "weight": 700, "color": "", "font": "misans" },
+  "subtitle": { "size": 0.032, "weight": 500, "color": "", "font": "misans" },
+  "params": { "textY": 0.073, "textWidth": 0.84, "phoneY": 0.061, "phoneScale": 0.687 },
+  "frame": { "color": "black", "shadow": true, "tilt": 0, "statusBar": false },
+  "brand": { "name": "MilkBuddy", "logoSize": 0.047, "logoRadius": 0.22, "nameSize": 0.04 }
+}
+```
+
+不含 `headline.text` / `subtitle.text` / `image`：同一份风格可以套到中文、英文、不同截图组上，只换内容不换观感。
+
+工作流：
+
+```bash
+# 从「上次那套」提取（只提取所有条目共同的字段）
+npm run shots -- --job last.job.json --style-out style.aurora.json
+
+# 以后每次生成都带上；report.style.hash 用来确认没换风格
+npm run shots -- --job new.job.json --style style.aurora.json
+```
+
+语义约定：
+
+- `applyStyle` **只改视觉**；每条截图的 `headline.text` / `subtitle.text` / `image` 原样保留。
+- `themeId` 存在时先清空旧的 `themeOverrides`，避免旧覆盖污染新主题。
+- `params` 必须与 `layoutId` 同时出现；只给 `params` 会报错（否则无法判断参数属于哪个版式）。
+- 未知主题 / 边框 / 版式 / 字体 / 边框颜色都会抛中文错误，并进 `report.errors`。
+- `extractStyle` **只提取所有条目共同的字段**：一个项目故意用了多种版式时，不会被 `--style-out` 压平成单一版式；想强制统一时在 style 文件里手写 `layoutId`。
+- `brand.logo` 是 dataURL，会原样进入 style 文件；带 logo 的风格文件可能较大，这是预期行为（否则新项目会丢 logo）。
+
+内置的 `promo-soft` 主题与 [`docs/examples/milkbuddy.style.json`](examples/milkbuddy.style.json) 来自 2026-09 MilkBuddy 官网推广图（8 张 1242×2688）：背景四角粉 / 蓝 / 奶油黄 / 薄荷绿、黑色灵动岛、大标题 + 品牌行 + 居中手机。示例 job 见 `docs/examples/shots.style.job.json`。
+
+### 4.7 安全边界
 
 ### 4.6 安全边界
 
@@ -246,8 +307,14 @@ CLI 对每张图做三项校验，任一失败都会进 report 并让退出码�
 | :-- | :-- | :-- |
 | 默认项目 → 6.5 竖屏 | `node scripts/shots.mjs --job /tmp/aps-test/job.json --no-build` | 1 张 1284×2778，colorType=2 |
 | 载入 `.aps.json` → 两尺寸 | job2：1242×2688 竖 + iPad 13 横屏 | 2 张：1242×2688 / 2752×2064，全部通过 |
-| 快照导出 | `--snapshot sample.aps.json` | 生成 581B 项目文件，可再次载入 |
-| 非法尺寸 | `sizeId: "nope"` | 退出码 1，输出「job 里的尺寸未知」 |
+| 快照导出 | `--snapshot sample.aps.json` | 嵌套字段（headline / params / frame）完整，可再次载入 |
+| 风格提取 | `--style-out style.json` | 视觉字段齐全，无 `text` / `image` |
+| 风格锁定 | A / B 视觉完全不同，套同一 style | 两张 PNG 的 SHA-256 均为 `62ad8a45…`（字节级一致） |
+| 风格隔离 | 给 B 套 A 的风格后导出快照 | B 自己的文案原样保留，视觉全部来自 A |
+| 非法尺寸 | `sizeId: "nope"` | 退出码 1，report.errors 含「job 里的尺寸未知」 |
+| 非法 orientation | `orientation: "sideways"` | 启动 Chrome 前被挡住，退出码 1，report 仍写出 |
+| 未知主题 | `style.themeId: "nope"` | 退出码 1，report.errors 含「未知主题」 |
+| 无头 CLI 回归 | `npm run verify:shots` | 34 项全部通过 |
 | 现有导出回归 | `APP_URL=… npm run verify:export` | PASS（尺寸 / 无 alpha / 无页面错误） |
 | 现有工作流回归 | `APP_URL=… npm run verify:workflow` | 全部通过（ZIP、刷新恢复） |
 | 类型检查 | `npm run typecheck` | 通过 |
@@ -255,8 +322,10 @@ CLI 对每张图做三项校验，任一失败都会进 report 并让退出码�
 复现：
 
 ```bash
+npm run verify:shots
+# 或手动跑示例
 npm run build
-node scripts/shots.mjs --job docs/examples/shots.job.json --no-build
+node scripts/shots.mjs --job docs/examples/shots.style.job.json --no-build
 ```
 
 ---
@@ -268,6 +337,9 @@ node scripts/shots.mjs --job docs/examples/shots.job.json --no-build
 3. **PNG 走 CDP base64**：10 张 1284×2778 约几十 MB，串行传输需要几秒到十几秒；功能正确，速度可再优化（见 §8.3）。
 4. **依赖本地 Chrome**：没有内置 Chromium；非 macOS 需设 `CHROME_PATH`。
 5. **字体差异**：导出依赖页面内嵌的 webfont；如果新增字体没被 `useExport` 的收集逻辑覆盖，会回退系统字体（这是原有逻辑，不是 CLI 引入的）。
+6. **style 只能锁住「参数」**：`themeId` 指向主题实现，若主题 token 在代码里改了，同一份 style 的哈希不变、像素会变。要求跨版本像素级复现时，用 `.aps.json` + 固定代码版本，或把关键 token 写进 `themeOverrides`。
+7. **style 提取会丢掉差异字段**：多版式项目用 `--style-out` 只会得到共同字段；想强制统一，手写 `layoutId` 与 `params`。
+8. **多语言 `naming` 的斜杠暂时不可用**：当前 `sanitize()` 会把 `/` 替换成 `_`，`{locale}/{index}` 无法生成子目录（见 §8.1）。
 
 ---
 
@@ -276,9 +348,11 @@ node scripts/shots.mjs --job docs/examples/shots.job.json --no-build
 1. **单一渲染源**：新增导出能力必须走 `renderJob`；禁止在 CLI 或脚本里另写 Canvas/SVG 渲染。
 2. **新增外壳元素**：任何顶栏 / 面板 / 布局容器都要标 `data-autopilot-hide`，否则无头模式会露出残影或撑坏布局。
 3. **导出容器**：保持 `aria-hidden`，不能被 `display:none`；它是 1:1 渲染宿主。
-4. **改完必跑**：`npm run typecheck`、`verify:export`、`verify:workflow`；动到创意/裁剪再跑 `verify:creative` / `verify:crop`。
+4. **改完必跑**：`npm run typecheck`、`verify:export`、`verify:workflow`、`verify:shots`；动到创意/裁剪再跑 `verify:creative` / `verify:crop`。
 5. **不改存档格式**：`.aps.json` 的 `version` 与迁移逻辑是用户资产，CLI 只读不写。
-6. **提交**：仓库习惯本地 commit，推送前先问。
+6. **改 style 语义要同步四处**：`ProjectStyle` 类型、`applyStyle()`、`extractStyle()`、本文件 §4.6；只加字段不用升 `PROJECT_STYLE_VERSION`，改字段语义必须升版本并拒绝旧版。
+7. **新增视觉字段时**：必须同时想清楚「`--style-out` 要不要提取」与「`applyStyle` 要不要覆盖」；漏掉任何一边，风格锁定就会出现静默漂移。
+8. **提交**：仓库习惯本地 commit，推送前先问。
 
 ---
 
@@ -299,6 +373,8 @@ job 增加 `locales`：
   "naming": "{locale}/{index}_{sizeId}"
 }
 ```
+
+> ⚠️ 当前 `sanitize()` 会把 `/` 替换成 `_`，上面这份 `naming` 还生成不了子目录；做多语言前先让文件名模板支持路径分隔符（同时要做 `..` 越界防护）。
 
 实现思路（不改页面）：
 
@@ -331,6 +407,8 @@ job 增加 `locales`：
 | 导出空白图 | 导出容器被 `display:none` 或未挂载 | 检查 `data-autopilot-hide` 是否误加在导出容器上 |
 | `colorType=6` | 剥 alpha 逻辑被绕过 | 确认走的是 `renderScreenshotItem` → `flattenToOpaquePng` |
 | 尺寸不符 | 横竖屏未交换宽高 | 校验用的是 `orientation` 交换后的期望值 |
+| `snapshot()` 里 `headline` / `params` / `frame` 是 `{}` | CDP 不展开 Vue reactive proxy | `useAutopilot` 返回前做 `JSON.parse(JSON.stringify(...))`；别删这层 |
+| 套用风格后文案被改了 | style 文件里混入了 `text` | style 只放视觉字段；用 `--style-out` 重新生成 |
 | 找不到 Chrome | 非 macOS / 自定义安装 | `CHROME_PATH=/path ` 或 `--chrome` |
 | 端口冲突 | 不适用 | CLI 用随机端口，不占 5173 |
 
@@ -352,6 +430,8 @@ job 增加 `locales`：
 - [ ] `npm install` 完成（puppeteer-core 已在 devDependencies）
 - [ ] `npm run build` 能过
 - [ ] 用 `docs/examples/shots.job.json` 跑一次，确认产物与 `report.json`
+- [ ] `npm run verify:shots` 34 项全过（不需要 dev server）
+- [ ] 用 `docs/examples/shots.style.job.json` 跑一次，确认 `report.style.hash` 与文件名里的 `{style}`
 
 ---
 
@@ -361,3 +441,4 @@ job 增加 `locales`：
 | :-- | :-- | :-- |
 | 2026-12-12 | `4bc6f79` | 无头入口 + CLI + 示例 job + README/AGENTS 入口 |
 | 2026-12-12 | `d845bc9` | 本交接文档与代码注释 |
+| 2026-12-12 | 本次提交 | style profile（`--style` / `--style-out` / `{style}` / report.style）、失败也写 report、snapshot 序列化修复、`promo-soft` 主题与 MilkBuddy 风格样例、`verify:shots` 34 项 |

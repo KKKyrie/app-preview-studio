@@ -17,13 +17,15 @@ npm run build       # vue-tsc -b && vite build —— 已含 typecheck，不必�
 ## 验证脚本
 
 ```bash
-npm run verify:export | verify:workflow | verify:fonts | verify:panel | verify:creative | verify:crop
+npm run verify:export | verify:workflow | verify:fonts | verify:panel | verify:creative | verify:crop | verify:shots
 ```
 
 两个硬前提，缺一个就会以假失败告终：
 
 1. **dev server 必须在跑**（脚本打开真实页面操作）
 2. Chrome 在硬编码路径 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`（仅 macOS）
+
+例外：`verify:shots` **不需要 dev server** —— 它跑 `npm run build` 后由 `scripts/shots.mjs` 自带静态服务，验证的是无头 CLI 本身。
 
 脚本默认打 `http://localhost:5173/`。**Vite 在端口被占用时会自动跳号**，这时必须显式指定，否则脚本会连到别人的服务上：
 
@@ -146,11 +148,23 @@ APP_URL=http://localhost:5175/ npm run verify:creative
 - `window.__APS__`：
   - `ready()` → Promise<boolean>：项目 hydrate + `document.fonts.ready` + 一帧之后 resolve
   - `project()` / `snapshot()`：概要 / 完整快照（`snapshot({withImages:true})`，可直接落盘成 `.aps.json`）
-  - `setSize(sizeId, orientation)` → 返回画布尺寸；未知 sizeId 直接 throw
+  - `setSize(sizeId, orientation)` → 返回画布尺寸；未知 sizeId / orientation 直接 throw
+  - `style()` / `applyStyle(style)`：提取 / 套用视觉风格（见下）
   - `render(index)` → `{ dataUrl, width, height }`；dataURL **已剥离 alpha**（复用 `renderJob`）
   - `sizes()` / `count()`
-- CLI 校验：PNG IHDR 尺寸必须等于所选档位（横屏交换宽高），colorType 必须为 2；任何一项失败退出码 1，并在 report.json 里列出原因。
+- CLI 校验：PNG IHDR 尺寸必须等于所选档位（横屏交换宽高），colorType 必须为 2；任何一项失败退出码 1，并在 report.json 里列出原因。**运行期失败也必须写 report.json**（未知尺寸 / 主题、页面异常都在 `errors` 里），不要走 `die()` 直接退出。
 - 加了新的画布能力（版式 / 字体 / 主题）不需要改 CLI —— 只要 `renderScreenshotItem` 走的是同一个 `renderJob`。
+
+### 风格锁定（style profile）
+
+`--style-out` 从项目提取 `ProjectStyle`，`--style` 在渲染前套用；目的是让 AI 多次生成不跑偏。
+
+- **只含视觉，不含内容**：theme / layout / frame / 字体字号字重 / 版式参数 / 品牌视觉 / 主题覆盖；**绝不能**包含 `headline.text` / `subtitle.text` / `image`。
+- **提取只取所有条目的共同字段**：多版式项目不会被 `--style-out` 压平；要强制统一就在 style 文件里手写 `layoutId`。
+- `applyStyle` 里 `themeId` 存在时先清空旧 `themeOverrides`；`params` 必须与 `layoutId` 同时出现；未知主题 / 边框 / 版式 / 字体 / 边框颜色必须抛中文错误。
+- `--style` 路径相对当前目录，`job.style` 相对 job 文件；`--style-out` 相对当前目录。
+- report 记录 `style: { name, source, hash }`，hash 是稳定序列化后的 SHA-256 前 16 位；`naming` 支持 `{style}`。
+- `verify:shots` 的硬断言：两个视觉完全不同、文案相同的项目套同一 style 后，PNG **字节级一致**（SHA-256 相同）。改 style 相关逻辑后必跑。
 
 ## 陷阱清单（都真踩过）
 
@@ -164,6 +178,8 @@ APP_URL=http://localhost:5175/ npm run verify:creative
 - **`domToPng` 的 `font.cssText` 必须非空**，哪怕只填 `/* comment */`。传空串会 fallback 到库的「全量抓取 @font-face」分支，体积失控（MiSans 每字重 56 个 unicode-range 分片）。
 - **验证脚本取产物必须按 mtime**（`latestPng()` / `latestFile()`），不能按文件名排序——文件名含比例（`21x9` / `16x9` / `3x2`）与像素尺寸，字典序与时间顺序无关。
 - **验证脚本往 store 里塞假数据必须塞「能真正解码」的**。为填满条目数而 `importImage('data:image/png;base64,x', …)` 会引发 `ERR_INVALID_URL`，把「页面无错误」那条断言污染成假失败——用 canvas 现画一个 4×4 的合法 dataURL。
+- **`window.__APS__.snapshot()` 必须先 `JSON.parse(JSON.stringify(...))` 再返回**。CDP 的 `returnByValue` 不会展开 Vue reactive proxy：嵌套的 `headline` / `params` / `frame` 传到 CLI 时全变成 `{}`，而顶层字段（`projectName` / `sizeId`）正常，肉眼很难发现。`verify:shots` 的「风格只覆盖视觉、文案保留」断言锁着这条。
+- **style profile 只存「怎么画」**。`headline.text` / `subtitle.text` / `image` 绝不能进 style 文件；`--style-out` 只提取所有条目共同字段，否则多版式项目会被压平。两个视觉不同、文案相同的项目套同一 style 后必须输出**字节级一致**的 PNG —— 这是 `verify:shots` 最硬的一条断言。
 - **「用户看不到反馈」按 bug 处理**：上传主体图后画布毫无变化，根因是默认版式不绘制图片而无人告知。版式意图合法要保留，但交互必须补出口——上传后自动换版式、画布上给一键切换、版式卡片标注「用图 / 纯排版」（`docs` §14）。同类信号：任何「操作成功但界面无变化」的路径都要检查（`slack = 0` 的滑杆也属于此类，见 `docs` §15）。
 - **置灰的按钮必须说明为什么，且理由本身要经得起推敲**。裁剪工作台曾以「列表为空时无处可拖入图片」为由拦住删除（`length > 1`），后果是**唯一一张图删不掉**——按钮置灰、没有任何解释，用户只能判定为 bug。这个理由不成立：拖拽 / 粘贴是 window 级监听，面板也一直有导入按钮（`docs` §18）。同批修掉的还有：`exportCropActive` 在没有图时直接 `return`，而导出按钮还能点（点了没反应）。
 - **配置写回有 400ms 防抖，所以 `wireStore` 在 `pagehide` / `visibilitychange(hidden)` 时必须把待写的配置立即落地**。否则「删掉一张图 → 立刻关标签页」会丢掉这次删除——破坏性操作丢了等于「删掉的图自己回来了」。移动端 Safari 杀后台只给 `visibilitychange`，两个事件都要接。

@@ -52,7 +52,7 @@
 
 - **6 种版式**：文案在上 / 文案在下 / 左文右机 / 手机出血 / 居中夹持 / 多机错落，间距、宽度、比例全部滑杆微调
 - **5 种手机边框**：灵动岛 / 刘海 / Home 键 / iPad 窄边框 / 裸屏圆角 —— 纯 CSS/SVG 自绘，任意分辨率下保持锐利
-- **10 套主题**：极简白、深色高级、品牌纯色、Aurora、摄影棚、粗排版海报、马卡龙、neon 辉光、纸感噪点、Mesh 渐变
+- **11 套主题**：极简白、深色高级、品牌纯色、Aurora、摄影棚、粗排版海报、马卡龙、neon 辉光、纸感噪点、Mesh 渐变、推广图柔光
 
 ### 🔤 字体与品牌
 
@@ -162,8 +162,9 @@ npm run shots -- --job docs/examples/shots.job.json
 ```json
 {
   "project": "milkbuddy.aps.json",
+  "style": "milkbuddy.style.json",
   "out": "out",
-  "naming": "{project}_{sizeId}_{index}",
+  "naming": "{project}_{style}_{sizeId}_{index}",
   "exports": [
     { "sizeId": "iphone-6.5-1284x2778", "orientation": "portrait", "items": "all" }
   ]
@@ -171,16 +172,29 @@ npm run shots -- --job docs/examples/shots.job.json
 ```
 
 - `project` 可选：本工具导出的 `.aps.json`（含图片与品牌 logo）；不写就用应用默认项目
+- `style` 可选：可复用的视觉风格（主题 / 版式 / 边框 / 字体 / 品牌），**只覆盖「怎么画」**，每条截图的文案与图片原样保留；路径相对 job 文件
 - `exports[].items`：`"all"` 或下标数组（`[0,2]`，从 0 开始）
-- 产物：`out/` 下的 PNG + `report.json`（尺寸 / colorType / 字节数 / 哈希）
+- 产物：`out/` 下的 PNG + `report.json`（尺寸 / colorType / 字节数 / 哈希 / 风格哈希）
 - 校验：像素尺寸必须匹配所选档位，且 **colorType 必须为 2（无 alpha）**，否则退出码 1
-- 其他参数：`--no-build`（复用 dist）、`--headed`（打开可见窗口调试）、`--chrome <path>`、`--snapshot <file>`（把当前项目导出为 `.aps.json`）
+- 其他参数：`--no-build`（复用 dist）、`--headed`（打开可见窗口调试）、`--chrome <path>`、`--snapshot <file>`（把当前项目导出为 `.aps.json`）、`--style <file>` / `--style-out <file>`（套用 / 提取视觉风格）
 
-Agent 也可以直接驱动页面：`?autopilot=1&project=<url>` 会隐藏外壳并暴露 `window.__APS__`（`ready / project / snapshot / setSize / render / count`）。契约见 `AGENTS.md`。
+**让 AI 每次生成的风格保持一致**：先从「上次那套」提取 style，以后每次生成都带上它。
+
+```bash
+# 1. 从已有项目提取视觉风格（不含文案 / 截图）
+npm run shots -- --job last.job.json --style-out style.aurora.json
+
+# 2. 新项目 / 新文案 / 新尺寸都套同一份风格
+npm run shots -- --job new.job.json --style style.aurora.json
+```
+
+`--style-out` 只提取所有条目**共同**的视觉字段：多版式项目不会被压平成单一版式；想强制统一时在 style 文件里手写 `layoutId`。两个视觉完全不同、文案相同的项目，套用同一份 style 后导出 PNG 的 SHA-256 完全一致（`verify:shots` 锁着这条）。参考实现见 [`docs/examples/milkbuddy.style.json`](docs/examples/milkbuddy.style.json)：它由 2026-09 MilkBuddy 官网推广图（1242×2688）反推，配合内置的 `promo-soft` 主题使用。
+
+Agent 也可以直接驱动页面：`?autopilot=1&project=<url>` 会隐藏外壳并暴露 `window.__APS__`（`ready / project / snapshot / setSize / style / applyStyle / render / count`）。契约见 `AGENTS.md`。
 
 ## 🧪 验证脚本
 
-需要本机安装 Chrome，且 `npm run dev` 正在运行：
+除 `verify:shots` 外都需要本机安装 Chrome，且 `npm run dev` 正在运行；`verify:shots` 由 CLI 自带静态服务，不依赖 dev server：
 
 | 命令 | 覆盖内容 |
 | :-- | :-- |
@@ -190,7 +204,8 @@ Agent 也可以直接驱动页面：`?autopilot=1&project=<url>` 会隐藏外壳
 | `npm run verify:panel` | 左侧面板拖拽调宽（默认 / 最小 320、双击复位、刷新保留） |
 | `npm run verify:creative` | 创意素材工作台：模式切换 / 坑位尺寸 / alpha / 安全区告警 / 合规命中 / 持久化隔离 / v1→v2 存档迁移（55 项） |
 | `npm run verify:crop` | 图片裁剪工作台：裁剪几何 / 双层缩放 / 夹紧 / 画质告警 / 删除出口与空状态 / 换图出口 / 多图导出文件名区分 / 一键全部尺寸 ZIP / 导出像素级无叠加层（78 项） |
-| `npm run capture:styles` | 6 布局 × 5 边框 × 10 主题 对比图 contact sheet |
+| `npm run verify:shots` | 无头 CLI：正常出图 / style 提取与字节级锁定 / 失败路径 report（34 项，不需要 dev server） |
+| `npm run capture:styles` | 6 布局 × 5 边框 × 11 主题 对比图 contact sheet |
 | `npm run docs:capture` | 重新生成本 README 的界面截图与主题样张（`docs/`） |
 
 ## 🔤 字体与授权

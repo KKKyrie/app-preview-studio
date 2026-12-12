@@ -5,8 +5,17 @@ import { DEFAULT_SIZE_ID, getSize, SIZES } from '@/constants/sizes'
 import { FRAMES } from '@/data/frames'
 import { LAYOUTS } from '@/data/layouts'
 import { THEMES } from '@/data/themes'
-import { DEFAULT_FONT_ID, getFont } from '@/data/fonts'
-import type { BrandSpec, CanvasItem, Orientation, ScreenshotSize, TextSpec } from '@/types'
+import { DEFAULT_FONT_ID, FONTS, getFont, nearestWeight } from '@/data/fonts'
+import type {
+  BrandSpec,
+  CanvasItem,
+  FrameOptions,
+  Orientation,
+  ProjectStyle,
+  ScreenshotSize,
+  TextSpec,
+  ThemeTokens,
+} from '@/types'
 
 export const MAX_ITEMS = 10
 
@@ -33,6 +42,104 @@ export interface ProjectSnapshot {
 }
 
 export const PROJECT_SNAPSHOT_VERSION = 1
+
+/** 风格文件版本。与项目快照版本独立：风格只描述视觉，不碰存档迁移。 */
+export const PROJECT_STYLE_VERSION = 1
+
+/** 与 TextEditor 滑杆范围一致，避免 style 文件把字号推到画布外 */
+const HEADLINE_SIZE_RANGE = { min: 0.03, max: 0.12 }
+const SUBTITLE_SIZE_RANGE = { min: 0.015, max: 0.06 }
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function normalizeTextStyle(
+  raw: Partial<TextSpec> | undefined,
+  base: TextSpec,
+  range: { min: number; max: number },
+): TextSpec {
+  if (raw != null && !isPlainObject(raw)) throw new Error('style.headline / subtitle 必须是对象')
+  const style = raw ?? {}
+  if (
+    style.font != null &&
+    (typeof style.font !== 'string' || !FONTS.some((font) => font.id === style.font))
+  ) {
+    throw new Error(`未知字体：${String(style.font)}`)
+  }
+  if (style.size != null && (typeof style.size !== 'number' || !Number.isFinite(style.size))) {
+    throw new Error('style 字号必须是数字')
+  }
+  if (
+    style.weight != null &&
+    (typeof style.weight !== 'number' || !Number.isFinite(style.weight))
+  ) {
+    throw new Error('style 字重必须是数字')
+  }
+  if (style.color != null && typeof style.color !== 'string') {
+    throw new Error('style 颜色必须是字符串')
+  }
+  const font = typeof style.font === 'string' ? style.font : base.font
+  return {
+    text: base.text,
+    size: typeof style.size === 'number' ? clamp(style.size, range.min, range.max) : base.size,
+    weight: typeof style.weight === 'number' ? nearestWeight(font, style.weight) : base.weight,
+    color: typeof style.color === 'string' ? style.color : base.color,
+    font,
+  }
+}
+
+function normalizeFramePatch(raw: Partial<FrameOptions> | undefined): Partial<FrameOptions> {
+  if (raw == null) return {}
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('style.frame 必须是对象')
+  const out: Partial<FrameOptions> = {}
+  if (raw.color != null) {
+    if (typeof raw.color !== 'string') throw new Error('style.frame.color 必须是字符串')
+    out.color = raw.color
+  }
+  if (raw.shadow != null) {
+    if (typeof raw.shadow !== 'boolean') throw new Error('style.frame.shadow 必须是布尔值')
+    out.shadow = raw.shadow
+  }
+  if (raw.tilt != null) {
+    if (typeof raw.tilt !== 'number' || !Number.isFinite(raw.tilt)) {
+      throw new Error('style.frame.tilt 必须是数字')
+    }
+    out.tilt = clamp(raw.tilt, -20, 20)
+  }
+  if (raw.statusBar != null) {
+    if (typeof raw.statusBar !== 'boolean') throw new Error('style.frame.statusBar 必须是布尔值')
+    out.statusBar = raw.statusBar
+  }
+  return out
+}
+
+function normalizeThemeOverrides(
+  raw: Partial<ThemeTokens> | undefined,
+): Partial<ThemeTokens> | undefined {
+  if (raw == null) return undefined
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('style.themeOverrides 必须是对象')
+  }
+  const allowed = new Set<keyof ThemeTokens>([
+    'background',
+    'headline',
+    'subtitle',
+    'accent',
+    'phoneShadow',
+  ])
+  const out: Partial<ThemeTokens> = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (!allowed.has(key as keyof ThemeTokens)) throw new Error(`未知主题 token：${key}`)
+    if (typeof value !== 'string') throw new Error(`style.themeOverrides.${key} 必须是字符串`)
+    out[key as keyof ThemeTokens] = value
+  }
+  return out
+}
 
 function uid(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -248,6 +355,177 @@ export const useProjectStore = defineStore('project', () => {
     Object.assign(brand.value, partial)
   }
 
+  /* ── 风格（style profile） ── */
+
+  /**
+   * 套用视觉风格：只改「怎么画」，保留每条的文案与截图内容。
+   *
+   * 为什么保留 text / image：同一套风格要能复用到不同语言、不同截图组；
+   * 如果连文案一起覆盖，多语言就得为每种语言复制一份风格文件。
+   */
+  function applyStyle(raw: Partial<ProjectStyle> | null | undefined): ProjectStyle {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('风格必须是一个对象')
+    }
+    if (raw.version != null && raw.version !== PROJECT_STYLE_VERSION) {
+      throw new Error(`不支持的风格版本：${String(raw.version)}`)
+    }
+
+    let theme: (typeof THEMES)[number] | null = null
+    if (raw.themeId != null) {
+      theme = THEMES.find((item) => item.id === raw.themeId) ?? null
+      if (!theme) throw new Error(`未知主题：${String(raw.themeId)}`)
+    }
+
+    let frameStyle: (typeof FRAMES)[number] | null = null
+    if (raw.frameId != null) {
+      frameStyle = FRAMES.find((item) => item.id === raw.frameId) ?? null
+      if (!frameStyle) throw new Error(`未知边框：${String(raw.frameId)}`)
+    }
+
+    let layout: (typeof LAYOUTS)[number] | null = null
+    if (raw.layoutId != null) {
+      layout = LAYOUTS.find((item) => item.id === raw.layoutId) ?? null
+      if (!layout) throw new Error(`未知版式：${String(raw.layoutId)}`)
+    }
+    if (raw.params != null && !layout) {
+      throw new Error('style.params 必须和 layoutId 一起使用')
+    }
+    if (raw.params != null) {
+      if (!isPlainObject(raw.params)) throw new Error('style.params 必须是对象')
+      for (const [key, value] of Object.entries(raw.params)) {
+        if (!layout!.fields.some((field) => field.key === key)) {
+          throw new Error(`版式 ${layout!.id} 没有参数：${key}`)
+        }
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          throw new Error(`style.params.${key} 必须是数字`)
+        }
+      }
+    }
+
+    const framePatch = normalizeFramePatch(raw.frame)
+    if (framePatch.color != null) {
+      const unsupported = frameStyle
+        ? !frameStyle.colors.some((color) => color.key === framePatch.color)
+        : items.value.some((item) => {
+            const current = FRAMES.find((frame) => frame.id === item.frameId)
+            return !current?.colors.some((color) => color.key === framePatch.color)
+          })
+      if (unsupported) {
+        throw new Error(
+          frameStyle
+            ? `边框 ${frameStyle.id} 不支持颜色：${framePatch.color}`
+            : `当前边框不支持颜色：${framePatch.color}（请同时指定 frameId）`,
+        )
+      }
+    }
+
+    const themeOverrides = normalizeThemeOverrides(raw.themeOverrides)
+    if (raw.brand != null && !isPlainObject(raw.brand)) throw new Error('style.brand 必须是对象')
+
+    for (const item of items.value) {
+      if (theme) {
+        item.themeId = theme.id
+        // 换主题时清掉旧覆盖，否则新主题会被旧 token 污染
+        item.themeOverrides = {}
+      }
+      if (themeOverrides) item.themeOverrides = { ...themeOverrides }
+
+      if (frameStyle) {
+        item.frameId = frameStyle.id
+        if (!frameStyle.colors.some((color) => color.key === item.frame.color)) {
+          item.frame.color = frameStyle.defaultColor
+        }
+      }
+      if (Object.keys(framePatch).length) {
+        item.frame = { ...item.frame, ...framePatch }
+      }
+      const currentFrame = FRAMES.find((frame) => frame.id === item.frameId)
+      if (currentFrame && !currentFrame.colors.some((color) => color.key === item.frame.color)) {
+        item.frame.color = currentFrame.defaultColor
+      }
+
+      if (raw.headline) {
+        item.headline = normalizeTextStyle(raw.headline, item.headline, HEADLINE_SIZE_RANGE)
+      }
+      if (raw.subtitle) {
+        item.subtitle = normalizeTextStyle(raw.subtitle, item.subtitle, SUBTITLE_SIZE_RANGE)
+      }
+
+      if (layout) {
+        item.layoutId = layout.id
+        item.params = Object.fromEntries(
+          layout.fields.map((field) => {
+            const requested = raw.params?.[field.key]
+            const fallback = layout!.defaults[field.key] ?? item.params[field.key] ?? field.min
+            const value = typeof requested === 'number' ? requested : fallback
+            return [field.key, clamp(value, field.min, field.max)]
+          }),
+        )
+      }
+    }
+
+    if (raw.brand) brand.value = normalizeBrand({ ...brand.value, ...raw.brand })
+    return extractStyle()
+  }
+
+  /**
+   * 提取所有条目**共同**的视觉字段。
+   *
+   * 有差异的字段不提取（而不是取第一条），这样一套刻意使用多种版式的项目
+   * 不会被 `--style-out` 压成单一版式；想强制统一时在 style 文件里手写该字段。
+   */
+  function extractStyle(): ProjectStyle {
+    const style: ProjectStyle = { version: PROJECT_STYLE_VERSION }
+    const first = items.value[0]
+    if (!first) return style
+
+    const allSame = (pick: (item: CanvasItem) => unknown): boolean => {
+      const expected = JSON.stringify(pick(first))
+      return items.value.every((item) => JSON.stringify(pick(item)) === expected)
+    }
+
+    if (allSame((item) => item.themeId)) style.themeId = first.themeId
+    if (allSame((item) => item.frameId)) style.frameId = first.frameId
+    if (allSame((item) => item.layoutId)) style.layoutId = first.layoutId
+
+    const textStyle = (key: 'headline' | 'subtitle'): Partial<TextSpec> | undefined => {
+      const out: Partial<TextSpec> = {}
+      if (allSame((item) => item[key].size)) out.size = first[key].size
+      if (allSame((item) => item[key].weight)) out.weight = first[key].weight
+      if (allSame((item) => item[key].color)) out.color = first[key].color
+      if (allSame((item) => item[key].font)) out.font = first[key].font
+      return Object.keys(out).length ? out : undefined
+    }
+    const headline = textStyle('headline')
+    const subtitle = textStyle('subtitle')
+    if (headline) style.headline = headline
+    if (subtitle) style.subtitle = subtitle
+
+    // 边框参数只在边框本身也统一时才提取，避免「同一个颜色 key 在不同边框里含义不同」
+    if (style.frameId) {
+      const frame: Partial<FrameOptions> = {}
+      if (allSame((item) => item.frame.color)) frame.color = first.frame.color
+      if (allSame((item) => item.frame.shadow)) frame.shadow = first.frame.shadow
+      if (allSame((item) => item.frame.tilt)) frame.tilt = first.frame.tilt
+      if (allSame((item) => item.frame.statusBar)) frame.statusBar = first.frame.statusBar
+      if (Object.keys(frame).length) style.frame = frame
+    }
+
+    if (style.layoutId && allSame((item) => item.params)) {
+      style.params = { ...first.params }
+    }
+
+    if (style.themeId && allSame((item) => item.themeOverrides)) {
+      if (Object.keys(first.themeOverrides).length) {
+        style.themeOverrides = { ...first.themeOverrides }
+      }
+    }
+
+    style.brand = { ...brand.value }
+    return style
+  }
+
   /* ── 快照与恢复 ── */
 
   function snapshot(opts: { withImages: boolean }): ProjectSnapshot {
@@ -309,6 +587,9 @@ export const useProjectStore = defineStore('project', () => {
     patchActive,
     patchText,
     patchBrand,
+    applyStyle,
+    extractStyle,
+    styleVersion: PROJECT_STYLE_VERSION,
     setParam,
     setLayout,
     setFrame,

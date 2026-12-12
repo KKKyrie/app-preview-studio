@@ -1,0 +1,12 @@
+{
+  "style": "milkbuddy.style.json",
+  "out": "out",
+  "naming": "{project}_{style}_{sizeId}_{index}",
+  "exports": [
+    {
+      "sizeId": "iphone-6.5-1242x2688",
+      "orientation": "portrait",
+      "items": "all"
+    }
+  ]
+}

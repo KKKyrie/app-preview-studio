@@ -16,6 +16,7 @@
     "docs:capture": "node scripts/capture-docs.mjs",
     "verify:creative": "node scripts/verify-creative.mjs",
     "verify:crop": "node scripts/verify-crop.mjs",
+    "verify:shots": "node scripts/verify-shots.mjs",
     "shots": "node scripts/shots.mjs"
   },
   "dependencies": {

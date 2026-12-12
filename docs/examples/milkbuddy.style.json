@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "name": "milkbuddy-appstore-2026",
+  "themeId": "promo-soft",
+  "frameId": "island",
+  "layoutId": "text-top",
+  "headline": {
+    "size": 0.095,
+    "weight": 700,
+    "color": "",
+    "font": "misans"
+  },
+  "subtitle": {
+    "size": 0.032,
+    "weight": 500,
+    "color": "",
+    "font": "misans"
+  },
+  "params": {
+    "textY": 0.073,
+    "textWidth": 0.84,
+    "phoneY": 0.061,
+    "phoneScale": 0.687
+  },
+  "frame": {
+    "color": "black",
+    "shadow": true,
+    "tilt": 0,
+    "statusBar": false
+  },
+  "brand": {
+    "name": "MilkBuddy",
+    "logoSize": 0.047,
+    "logoRadius": 0.22,
+    "nameSize": 0.04
+  }
+}

@@ -25,6 +25,7 @@ const THEMES = [
   'neon',
   'paper',
   'mesh',
+  'promo-soft',
 ]
 
 const outDir = process.argv[2] ?? (await mkdtemp(join(tmpdir(), 'apv-styles-')))

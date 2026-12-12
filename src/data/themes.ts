@@ -141,6 +141,30 @@ export const THEMES: Theme[] = [
       phoneShadow: '0 48px 96px rgba(60, 60, 120, 0.28)',
     },
   },
+  {
+    /**
+     * App Store 推广图柔光版：取自 2026-09 MilkBuddy 官网推广图（1242×2688）。
+     *
+     * 四个角分别是粉 / 蓝 / 奶油黄 / 薄荷绿，中间接近白；比 `mesh` 更淡、
+     * 更偏「柔光摄影棚」，用于品牌行 + 大标题 + 大手机的推广图模板。
+     * 色值是逐张采样后取的共同值（8 张图的背景像素完全一致）。
+     */
+    id: 'promo-soft',
+    name: '推广图柔光',
+    swatch: 'linear-gradient(135deg, #ffdbe9, #dde9ff 55%, #d6f9e7)',
+    tokens: {
+      background:
+        'radial-gradient(120% 95% at 0% 0%, #ffdbe9 0%, rgba(255, 219, 233, 0) 62%), ' +
+        'radial-gradient(100% 90% at 100% 0%, #dde9ff 0%, rgba(221, 233, 255, 0) 58%), ' +
+        'radial-gradient(100% 90% at 0% 100%, #fff7d9 0%, rgba(255, 247, 217, 0) 60%), ' +
+        'radial-gradient(100% 90% at 58% 100%, #d6f9e7 0%, rgba(214, 249, 231, 0) 60%), ' +
+        '#fdfdff',
+      headline: '#111318',
+      subtitle: '#5f6472',
+      accent: '#f26b5e',
+      phoneShadow: '0 48px 96px rgba(80, 80, 120, 0.24)',
+    },
+  },
 ]
 
 export function getTheme(id: string): Theme {
