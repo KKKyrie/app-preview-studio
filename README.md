@@ -148,6 +148,9 @@ npm run preview    # 预览构建产物
 
 ## 🤖 无头 / AI Agent 模式
 
+> 交接与设计细节见 [`docs/agent-cli.md`](docs/agent-cli.md)。
+
+
 不需要打开页面点按：一条命令把项目渲染成符合 App Store 规格的 PNG。
 
 ```bash

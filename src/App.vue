@@ -43,6 +43,7 @@ const { dragging } = useImageUpload()
 const { exporting, exportJob, exportHostEl, progress, exportActive, exportAll } = useExport()
 const { panelWidth, startPanelDrag, resetPanelWidth } = usePanelWidth()
 usePersistence()
+// 无头 / Agent 模式（说明见 docs/agent-cli.md）：?autopilot=1 时隐藏外壳并暴露 window.__APS__
 useAutopilot()
 
 function setExportHost(el: unknown) {

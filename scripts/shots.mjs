@@ -85,6 +85,12 @@ const MIME = {
   '.otf': 'font/otf',
 }
 
+/**
+ * 本地静态服务：dist + 一个虚拟路径 /__project.json。
+ *
+ * 为什么不把项目 JSON 直接 page.evaluate 进去：项目带图片 dataURL，动辄几十 MB，
+ * 走 CDP 传参既慢又容易在日志里被截断；放到 HTTP 上让页面自己 fetch 更稳。
+ */
 async function startServer(projectJson) {
   const dist = path.join(ROOT, 'dist')
   const server = createServer(async (req, res) => {
@@ -167,9 +173,11 @@ async function main() {
 
   try {
     const page = await browser.newPage()
+    // 页面错误不直接中断：先收集，最后汇总到 report.errors 一起退出
     page.on('pageerror', (error) => console.error('  [页面错误]', error.message))
     const url = `http://127.0.0.1:${port}/?autopilot=1${projectJson ? '&project=/__project.json' : ''}`
     await page.goto(url, { waitUntil: 'networkidle0', timeout: 120_000 })
+    // 先等桥接对象挂上，再等它自己宣布「项目 + 字体就绪」——后者才是可渲染的信号
     await page.waitForFunction('typeof window.__APS__ !== "undefined"', { timeout: 60_000 })
 
     const ready = await page.evaluate(() => window.__APS__.ready())
@@ -233,6 +241,8 @@ async function main() {
           continue
         }
         const bytes = Buffer.from(base64, 'base64')
+        // 直接读 PNG 的 IHDR：宽高在第 16/20 字节，colorType 在第 25 字节。
+        // 不依赖任何图像库，也不信任页面自报的尺寸。
         let png
         try {
           png = pngInfo(bytes)
